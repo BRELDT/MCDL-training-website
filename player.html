@@ -470,7 +470,7 @@
     window.onYouTubeIframeAPIReady = initOrLoadPlayer;
     function onPlayerReady(){ playerReady=true; try{duration=player.getDuration()||0;player.setPlaybackRate(1);}catch{} if(selectedModule&&player&&player.loadVideoById) player.cueVideoById(selectedModule.youtubeId); updateUI(); startTimers(); }
     function onPlayerStateChange(){ try{duration=player.getDuration()||duration;player.setPlaybackRate(1);}catch{} }
-    async function loadModuleData(){ const dash=await apiGetStudentDashboard(username); selectedClass=(dash.classes||[]).find(c=>c.id===classId)||null; const mods=await apiListModules(classId,true); selectedModule=(mods.modules||[]).find(m=>String(m.id)===String(moduleId)); if(!selectedModule) throw new Error("Module not found"); document.getElementById("title").textContent=selectedModule.title; document.getElementById("modulePill").textContent=`${selectedClass?selectedClass.title:"Training"} · Module ${selectedModule.id}`; initOrLoadPlayer(); }
+    async function loadModuleData(){ const status=await apiGetStatus(username, classId); if(!status.ok) throw new Error(status.error || "Unable to load class"); selectedClass=status.classInfo; selectedModule=(status.modules||[]).find(m=>String(m.classId)===String(classId) && String(m.id)===String(moduleId)); if(!selectedModule) throw new Error("Module not found"); document.getElementById("title").textContent=selectedModule.title; document.getElementById("modulePill").textContent=`${selectedClass?selectedClass.title:"Training"} · Module ${selectedModule.id}`; initOrLoadPlayer(); }
     loadModuleData().catch(err=>{ console.error(err); document.getElementById("done").textContent="Unable to load module."; });
     window.addEventListener("beforeunload",stopTimers);
     });

@@ -97,22 +97,28 @@
         }
         async function load() {
           const s = await apiGetStatus(username, classId);
+          if (!s.ok) throw new Error(s.error || "Unable to load class");
           status = s;
           classInfo = s.classInfo || {};
           document.getElementById("testTitle").textContent =
             (classInfo.title || "Training") + " Final Test";
+          if (!s.modules.length || s.hasTestQuestions === false) {
+            lock.textContent = "Locked. Training content is not configured for this class. Please contact the administrator.";
+            return;
+          }
           if (!allModulesComplete(s)) {
             lock.innerHTML =
               "<b>Locked.</b> Finish all modules for this class first.";
             return;
           }
           const q = await apiListTestQuestions(classId, true);
+          if (!q.ok) throw new Error(q.error || "Unable to load questions");
           QUESTIONS = q.questions || [];
           document.getElementById("testMeta").innerHTML =
             `${QUESTIONS.length} questions · Multiple choice · Passing score: <b>${classInfo.passingScore || 80}%</b>`;
           if (!QUESTIONS.length) {
             lock.textContent =
-              "No active questions are configured for this class.";
+              "Locked. Test questions are not configured. Please contact the administrator.";
             return;
           }
           render();
@@ -122,6 +128,7 @@
         document
           .getElementById("submit")
           .addEventListener("click", async () => {
+            if (!QUESTIONS.length || !allModulesComplete(status)) return;
             const selected = selections();
             const unanswered = selected.filter((v) => v === null).length;
             if (unanswered) {
