@@ -13,7 +13,7 @@ const SIGNUP_REQUESTS_SHEET = "SignupRequests";
 
 const DEFAULT_CLASS_ID = "class-a-b";
 const ADMIN_EMAIL = "micah_lackey@yahoo.com";
-const BACKEND_VERSION = "2026-07-30-request-contact-v1";
+const BACKEND_VERSION = "2026-12-01-class-content-v1";
 // Set this to the admin email address before deploying Apps Script to enable signup and test-completion notifications.
 
 const DEFAULT_CLASSES = [
@@ -68,7 +68,7 @@ function doGet(e) {
       validatelogin: function() { return validateLogin_(p.username, p.password); },
       adminlogin: function() { return adminLogin_(p.username, p.password); },
       liststudents: function() { return listStudents_(); },
-      getversion: function() { return { ok: true, version: BACKEND_VERSION }; },
+      getversion: function() { return { ok: true, version: BACKEND_VERSION, classScopedContent: true }; },
       getstatus: function() { return getStatus_(p.username, p.classId); },
       getstudentdashboard: function() { return getStudentDashboard_(p.username); },
       listclasses: function() { return listClasses_(p.activeOnly); },
@@ -99,11 +99,11 @@ function doPost(e) {
       deleteclass: function() { return deactivateById_(CLASSES_SHEET, data.id); },
       deactivateclass: function() { return deactivateById_(CLASSES_SHEET, data.id); },
       savemodule: function() { return saveModule_(data); },
-      deletemodule: function() { return deactivateById_(MODULES_SHEET, data.id); },
-      deactivatemodule: function() { return deactivateById_(MODULES_SHEET, data.id); },
+      deletemodule: function() { return deactivateById_(MODULES_SHEET, data.id, data.classId); },
+      deactivatemodule: function() { return deactivateById_(MODULES_SHEET, data.id, data.classId); },
       savetestquestion: function() { return saveTestQuestion_(data); },
-      deletetestquestion: function() { return deactivateById_(TEST_QUESTIONS_SHEET, data.id); },
-      deactivatetestquestion: function() { return deactivateById_(TEST_QUESTIONS_SHEET, data.id); },
+      deletetestquestion: function() { return deactivateById_(TEST_QUESTIONS_SHEET, data.id, data.classId); },
+      deactivatetestquestion: function() { return deactivateById_(TEST_QUESTIONS_SHEET, data.id, data.classId); },
       submitsignuprequest: function() { return submitSignupRequest_(data); }
     };
     return json_((actions[action] || unknownAction_)());
@@ -145,7 +145,38 @@ function ensureContactColumns_() {
   ensureHeaders_(SIGNUP_REQUESTS_SHEET, ["createdAt", "fullNameOnLicense", "licenseNumber", "dob", "requestedClassId", "requestedClassTitle", "status", "preferredContact"]);
 }
 
-function seed_(sheetName, rows) { const sheet = sh_(sheetName); const existing = {}; rowObjs_(sheetName).forEach(function(row) { existing[String(row.obj.id)] = true; }); rows.forEach(function(row) { if (!existing[String(row[0])]) sheet.appendRow(row.concat([new Date()])); }); }
+function withContentLock_(operation) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    return operation();
+  } finally {
+    try { SpreadsheetApp.flush(); } finally { lock.releaseLock(); }
+  }
+}
+
+function contentKey_(sheetName, id, classId) {
+  if (id == null || !String(id).trim()) throw new Error("Missing record ID");
+  if (sheetName === CLASSES_SHEET) return String(id);
+  if (classId == null || !String(classId).trim()) throw new Error("Missing class ID");
+  return JSON.stringify([String(classId), String(id)]);
+}
+
+function seed_(sheetName, rows) {
+  return withContentLock_(function() {
+    const existing = new Set(rowObjs_(sheetName).map(function(row) {
+      return contentKey_(sheetName, row.obj.id, row.obj.classId);
+    }));
+    const sheet = sh_(sheetName);
+    rows.forEach(function(row) {
+      const key = contentKey_(sheetName, row[0], row[1]);
+      if (!existing.has(key)) {
+        sheet.appendRow(row.concat([new Date()]));
+        existing.add(key);
+      }
+    });
+  });
+}
 function findStudent_(username) { const key = String(username || "").trim().toLowerCase(); if (!key) return null; return rowObjs_(STUDENTS_SHEET).find(function(row) { return String(row.obj.username || "").trim().toLowerCase() === key; }) || null; }
 function requireActiveStudent_(username) { const student = findStudent_(username); if (!student || !active_(student.obj.active)) throw new Error("Student is archived or inactive"); return student; }
 function classById_(classId, requireActive) { const cls = rowObjs_(CLASSES_SHEET).map(function(row) { return row.obj; }).find(function(item) { return String(item.id) === String(classId); }); if (!cls) throw new Error("Class not found"); if (requireActive && !active_(cls.active)) throw new Error("Class is inactive"); cls.requiredWatchPercent = normalizeWatchPercent_(cls.requiredWatchPercent); cls.passingScore = Number(cls.passingScore || 80); return cls; }
@@ -174,7 +205,7 @@ function getStatus_(username, classId) {
   });
   const matchingTestRows = testRows.filter(function(row) { return String(row.obj.username) === String(username) && String(row.obj.classId) === String(cid); });
   const latest = matchingTestRows.length ? matchingTestRows[matchingTestRows.length - 1].obj : null;
-  return { ok: true, username: username, classId: cid, classInfo: cls, modules: moduleStatuses, testComplete: latest ? active_(latest.complete) : (legacy ? legacy.testComplete : false), testScore: latest ? latest.score : (legacy ? legacy.testScore : ""), testPassed: latest ? active_(latest.passed) : (legacy ? legacy.testComplete : false) };
+  return { ok: true, username: username, classId: cid, classInfo: cls, hasTestQuestions: rowObjs_(TEST_QUESTIONS_SHEET).some(function(row) { return String(row.obj.classId) === String(cid) && active_(row.obj.active); }), modules: moduleStatuses, testComplete: latest ? active_(latest.complete) : (legacy ? legacy.testComplete : false), testScore: latest ? latest.score : (legacy ? legacy.testScore : ""), testPassed: latest ? active_(latest.passed) : (legacy ? legacy.testComplete : false) };
 }
 
 function legacyStatus_(username) { const row = rowObjs_(STATUS_SHEET).find(function(item) { return String(item.obj.username || "").trim().toLowerCase() === String(username || "").trim().toLowerCase(); }); const out = { modules: {}, testComplete: false, testScore: "" }; for (let i = 1; i <= 10; i++) out.modules["m" + i] = false; if (!row) return out; for (let m = 1; m <= 10; m++) out.modules["m" + m] = String(row.obj["m" + m] || "").toLowerCase() === "complete"; out.testComplete = String(row.obj.testComplete || "").toLowerCase() === "complete"; out.testScore = row.obj.testScore || ""; return out; }
@@ -224,15 +255,60 @@ function upsertProgress_(username, classId, moduleId) { const sheet = sh_(PROGRE
 function logLegacyModule_(username, moduleId) { const row = ensureStatusRow_(username); const sheet = sh_(STATUS_SHEET); const headers = headers_(sheet); const moduleName = "m" + moduleId; if (headers.indexOf(moduleName) !== -1) setCell_(sheet, row, headers, moduleName, "complete"); if (headers.indexOf("updatedAt") !== -1) setCell_(sheet, row, headers, "updatedAt", new Date()); }
 function ensureStatusRow_(username) { const sheet = sh_(STATUS_SHEET); const rows = rowObjs_(STATUS_SHEET); const hit = rows.find(function(row) { return String(row.obj.username || "").trim().toLowerCase() === String(username || "").trim().toLowerCase(); }); if (hit) return hit.row; const width = Math.max(sheet.getLastColumn(), 14); const newRow = new Array(width).fill(""); newRow[0] = username; sheet.appendRow(newRow); return sheet.getLastRow(); }
 
-function logTest_(username, classId, complete, score) { const cid = classId || DEFAULT_CLASS_ID; const cls = requireAssignedClass_(username, cid); const status = getStatus_(username, cid); if (!allModulesComplete_(status.modules)) throw new Error("All modules for this class must be complete before logging the test"); const numericScore = Number(score); if (isNaN(numericScore)) throw new Error("Missing score"); const passed = !!complete && numericScore >= Number(cls.passingScore || 80); sh_(TEST_RESULTS_SHEET).appendRow([username, cid, !!complete, numericScore, passed, new Date()]); if (cid === DEFAULT_CLASS_ID) logLegacyTest_(username, !!complete, numericScore); sendTestEmail_(username, cid, cls.title, numericScore, passed); return getStatus_(username, cid); }
+function logTest_(username, classId, complete, score) { const cid = classId || DEFAULT_CLASS_ID; const cls = requireAssignedClass_(username, cid); const status = getStatus_(username, cid); if (!allModulesComplete_(status.modules)) throw new Error("All modules for this class must be complete before logging the test"); if (!status.hasTestQuestions) throw new Error("No active test questions are configured for this class"); const numericScore = Number(score); if (isNaN(numericScore)) throw new Error("Missing score"); const passed = !!complete && numericScore >= Number(cls.passingScore || 80); sh_(TEST_RESULTS_SHEET).appendRow([username, cid, !!complete, numericScore, passed, new Date()]); if (cid === DEFAULT_CLASS_ID) logLegacyTest_(username, !!complete, numericScore); sendTestEmail_(username, cid, cls.title, numericScore, passed); return getStatus_(username, cid); }
 function allModulesComplete_(modules) { return Array.isArray(modules) && modules.length > 0 && modules.every(function(module) { return !!module.complete; }); }
 function logLegacyTest_(username, complete, score) { const row = ensureStatusRow_(username); const sheet = sh_(STATUS_SHEET); const headers = headers_(sheet); if (headers.indexOf("testComplete") !== -1) setCell_(sheet, row, headers, "testComplete", complete ? "complete" : ""); if (headers.indexOf("testScore") !== -1) setCell_(sheet, row, headers, "testScore", score); if (headers.indexOf("updatedAt") !== -1) setCell_(sheet, row, headers, "updatedAt", new Date()); }
 
 function saveClass_(data) { const payload = { id: data.id || id_(), title: data.title || "Untitled Class", description: data.description || "", passingScore: Number(data.passingScore || 80), requiredWatchPercent: normalizeWatchPercent_(data.requiredWatchPercent), sortOrder: Number(data.sortOrder || 99), active: data.active === false ? false : active_(data.active) }; return upsert_(CLASSES_SHEET, payload, ["id", "title", "description", "passingScore", "requiredWatchPercent", "sortOrder", "active"]); }
-function saveModule_(data) { const classId = data.classId || DEFAULT_CLASS_ID; classById_(classId, false); const payload = { id: data.id || id_(), classId: classId, title: data.title || "Untitled Module", youtubeId: extractYouTubeId_(data.youtubeId || data.youtubeUrl || ""), sortOrder: Number(data.sortOrder || 99), requiredWatchPercent: normalizeWatchPercent_(data.requiredWatchPercent), active: data.active === false ? false : active_(data.active) }; return upsert_(MODULES_SHEET, payload, ["id", "classId", "title", "youtubeId", "sortOrder", "requiredWatchPercent", "active"]); }
-function saveTestQuestion_(data) { const classId = data.classId || DEFAULT_CLASS_ID; classById_(classId, false); const payload = { id: data.id || id_(), classId: classId, question: data.question || "", optionA: data.optionA || "", optionB: data.optionB || "", optionC: data.optionC || "", optionD: data.optionD || "", correctIndex: Number(data.correctIndex || 0), sortOrder: Number(data.sortOrder || 99), active: data.active === false ? false : active_(data.active) }; return upsert_(TEST_QUESTIONS_SHEET, payload, ["id", "classId", "question", "optionA", "optionB", "optionC", "optionD", "correctIndex", "sortOrder", "active"]); }
-function upsert_(sheetName, data, fields) { const sheet = sh_(sheetName); const headers = headers_(sheet); const hit = rowObjs_(sheetName).find(function(row) { return String(row.obj.id) === String(data.id); }); if (hit) { fields.forEach(function(field) { setCell_(sheet, hit.row, headers, field, data[field]); }); setCell_(sheet, hit.row, headers, "updatedAt", new Date()); } else { const row = fields.map(function(field) { return data[field]; }); row.push(new Date()); sheet.appendRow(row); } return { ok: true, id: data.id }; }
-function deactivateById_(sheetName, id) { if (!id) return { ok: false, error: "Missing id" }; const sheet = sh_(sheetName); const headers = headers_(sheet); const hit = rowObjs_(sheetName).find(function(row) { return String(row.obj.id) === String(id); }); if (!hit) return { ok: false, error: "Not found" }; setCell_(sheet, hit.row, headers, "active", false); if (headers.indexOf("updatedAt") !== -1) setCell_(sheet, hit.row, headers, "updatedAt", new Date()); return { ok: true }; }
+function saveModule_(data) { const classId = data.classId; classById_(classId, false); const payload = { id: data.id || id_(), classId: classId, title: data.title || "Untitled Module", youtubeId: extractYouTubeId_(data.youtubeId || data.youtubeUrl || ""), sortOrder: Number(data.sortOrder || 99), requiredWatchPercent: normalizeWatchPercent_(data.requiredWatchPercent), active: data.active === false ? false : active_(data.active) }; return upsert_(MODULES_SHEET, payload, ["id", "classId", "title", "youtubeId", "sortOrder", "requiredWatchPercent", "active"], data.originalClassId); }
+function saveTestQuestion_(data) { const classId = data.classId; classById_(classId, false); const payload = { id: data.id || id_(), classId: classId, question: data.question || "", optionA: data.optionA || "", optionB: data.optionB || "", optionC: data.optionC || "", optionD: data.optionD || "", correctIndex: Number(data.correctIndex || 0), sortOrder: Number(data.sortOrder || 99), active: data.active === false ? false : active_(data.active) }; return upsert_(TEST_QUESTIONS_SHEET, payload, ["id", "classId", "question", "optionA", "optionB", "optionC", "optionD", "correctIndex", "sortOrder", "active"], data.originalClassId); }
+function contentRow_(sheetName, id, classId) {
+  const key = contentKey_(sheetName, id, classId);
+  const matches = rowObjs_(sheetName).filter(function(row) {
+    return String(row.obj.id) === String(id) &&
+      contentKey_(sheetName, row.obj.id, row.obj.classId) === key;
+  });
+  if (matches.length > 1) throw new Error("Multiple records have this ID in the selected class. Review the sheet before editing.");
+  return matches[0];
+}
+
+function upsert_(sheetName, data, fields, originalClassId) {
+  return withContentLock_(function() {
+    const sheet = sh_(sheetName);
+    const headers = headers_(sheet);
+    const hit = contentRow_(sheetName, data.id, data.classId);
+    if (sheetName !== CLASSES_SHEET) {
+      if (originalClassId != null && (String(originalClassId) !== String(data.classId) || !hit)) {
+        throw new Error("The original record could not be matched in this class. Reload the editor.");
+      }
+      if (hit && originalClassId == null) throw new Error("Reload the editor before updating this record.");
+    }
+    const range = hit ? sheet.getRange(hit.row, 1, 1, headers.length) : null;
+    const formulas = range ? range.getFormulas()[0] : [];
+    const values = hit ? hit.raw.map(function(value, i) { return formulas[i] || value; }) : headers.map(function() { return ""; });
+    const update = Object.assign({}, data, { updatedAt: new Date() });
+    fields.concat(["updatedAt"]).forEach(function(field) {
+      const column = headers.indexOf(field);
+      if (column < 0) throw new Error("Missing header: " + field);
+      if (!hit || (field !== "id" && field !== "classId")) values[column] = update[field];
+    });
+    if (range) range.setValues([values]);
+    else sheet.appendRow(values);
+    return { ok: true, id: data.id };
+  });
+}
+
+function deactivateById_(sheetName, id, classId) {
+  return withContentLock_(function() {
+    const hit = contentRow_(sheetName, id, classId);
+    if (!hit) throw new Error("Record not found in the selected class");
+    const sheet = sh_(sheetName);
+    const headers = headers_(sheet);
+    setCell_(sheet, hit.row, headers, "active", false);
+    if (headers.indexOf("updatedAt") !== -1) setCell_(sheet, hit.row, headers, "updatedAt", new Date());
+    return { ok: true };
+  });
+}
 
 function submitSignupRequest_(data) {
   ["username", "password", "fullNameOnLicense", "licenseNumber", "preferredContact", "dob", "requestedClassId"].forEach(function(key) {
